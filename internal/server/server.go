@@ -34,6 +34,7 @@ import (
 	runtime "github.com/inclusionAI/sandboxd/api/runtime/v1"
 	"github.com/inclusionAI/sandboxd/config"
 	"github.com/inclusionAI/sandboxd/internal/contextlock"
+	"github.com/inclusionAI/sandboxd/internal/controltoken"
 	"github.com/inclusionAI/sandboxd/internal/keyedlock"
 	"github.com/inclusionAI/sandboxd/internal/metrics"
 	"github.com/inclusionAI/sandboxd/internal/trace"
@@ -1342,7 +1343,7 @@ func mergeStartEnvs(imageEnvs []string, requestEnvs map[string]string, preferIma
 	hasImagePath := false
 	for _, entry := range imageEnvs {
 		key, value, ok := strings.Cut(entry, "=")
-		if !ok || xpumanager.ReservedEnv(key, allocations) {
+		if !ok || key == controltoken.Key || xpumanager.ReservedEnv(key, allocations) {
 			continue
 		}
 		if key == "PATH" {
@@ -1351,6 +1352,9 @@ func mergeStartEnvs(imageEnvs []string, requestEnvs map[string]string, preferIma
 		envs = append(envs, &runtime.KeyValue{Key: key, Value: value})
 	}
 	for key, value := range requestEnvs {
+		if key == controltoken.Key {
+			continue
+		}
 		if key == "PATH" && preferImagePath && hasImagePath {
 			continue
 		}
@@ -1412,6 +1416,18 @@ func (h *sandboxService) Start(ctx context.Context, request *runtime.StartReques
 		return &runtime.StartResponse{Code: -1, Message: err.Error()}, err
 	}
 	startReq := proto.Clone(request).(*runtime.StartRequest)
+	token, hasToken := startReq.Envs[controltoken.Key]
+	delete(startReq.Envs, controltoken.Key)
+	if hasToken {
+		if !controltoken.Valid(token) {
+			err := status.Error(codes.InvalidArgument, "invalid runtime control token")
+			return &runtime.StartResponse{Code: -1, Message: err.Error()}, err
+		}
+		if (startReq.Runtime != "" && startReq.Runtime != config.RuntimeNameRunsc) || startReq.CheckpointInfo != nil {
+			err := status.Error(codes.FailedPrecondition, "runtime control token requires a cold runsc start")
+			return &runtime.StartResponse{Code: -1, Message: err.Error()}, err
+		}
+	}
 	checkpointDir := ""
 	var err error
 	if startReq.CheckpointInfo != nil {
@@ -1917,7 +1933,11 @@ func (h *sandboxService) Start(ctx context.Context, request *runtime.StartReques
 		}
 		xpuRuntimeAttempted = true
 	}
-	if err := h.startSandboxRuntime(ctx, startReq.Runtime, runtimeConfig); err != nil {
+	runtimeCtx := ctx
+	if hasToken {
+		runtimeCtx = controltoken.WithToken(ctx, token)
+	}
+	if err := h.startSandboxRuntime(runtimeCtx, startReq.Runtime, runtimeConfig); err != nil {
 		return &runtime.StartResponse{
 			Code:    -1,
 			Message: fmt.Sprintf("Failed to start: %v", err),

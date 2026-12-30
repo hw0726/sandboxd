@@ -31,7 +31,7 @@ func InjectTraceInterceptor(ctx context.Context, req interface{}, info *grpc.Una
 		traceID = GetTraceIdFromContext(ctx).String()
 		ctx = context.WithValue(ctx, ContextKeyTraceId, traceID)
 	}
-	logrus.WithField(ContextKeyTraceId, traceID).Debugf("received %s request, raw-request:[%+v]", info.FullMethod, req)
+	logrus.WithField(ContextKeyTraceId, traceID).Debugf("received %s request", info.FullMethod)
 	start := time.Now()
 	resp, err := handler(ctx, req)
 	cost := time.Since(start)

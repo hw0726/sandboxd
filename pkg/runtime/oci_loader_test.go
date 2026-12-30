@@ -454,3 +454,36 @@ func TestProviderMountKeepsLayeredParentOrder(t *testing.T) {
 		t.Fatalf("parent must mount before the explicit child: %+v", spec.Mounts)
 	}
 }
+
+func TestControlTokenOCI(t *testing.T) {
+	loader, err := NewBundleLoader("", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "ADX_RUNTIME_CONTROL_TOKEN"
+	loader.baseSpec.Process.Env = append(loader.baseSpec.Process.Env, key+"=base")
+	for _, launcher := range []string{"", "/host/init"} {
+		bundle, spec, err := loader.GenerateOci(OciLoadOptions{SandboxID: "token", ControlLauncher: launcher, Config: StartConfig{
+			DisableCgroup: true, Rootfs: t.TempDir(), Command: []string{"/execd", "arg"}, Cwd: "/work",
+			Envs:        []*runtime.KeyValue{{Key: key, Value: "request"}, {Key: "NORMAL", Value: "ok"}},
+			SpecUpdates: &SpecUpdates{Envs: []*runtime.KeyValue{{Key: key, Value: "provider"}}},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(bundle, "config.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), key) || !strings.Contains(string(data), "NORMAL=ok") {
+			t.Fatal("unexpected OCI environment")
+		}
+		want := []string{"/execd", "arg"}
+		if launcher != "" {
+			want = append([]string{"/.sandboxd-token-init", "3", "4"}, want...)
+		}
+		if !reflect.DeepEqual(spec.Process.Args, want) || spec.Process.Cwd != "/work" {
+			t.Fatal("unexpected OCI entrypoint")
+		}
+	}
+}

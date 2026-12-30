@@ -2914,10 +2914,44 @@ run_systemd_restore_check() {
     log "systemd service cleanup and offline runsc exit passed"
 }
 
+run_control_token_check() {
+    local token digest file
+    token="$(cat /proc/sys/kernel/random/uuid)"
+    digest="$(printf '%s' "${token}" | sha256sum | cut -d' ' -f1)"
+    SANDBOX_ID="$(sbox_cmd start --quiet --runtime runsc \
+        --sandbox-id sbox-e2e-control-token --rootfs "${ROOTFS}" --cwd / \
+        --cpu-millicores 100 --memory-mb "$1" \
+        --env "ADX_RUNTIME_CONTROL_TOKEN=${token}" \
+        /bin/sh -ec '
+            test ! -e /proc/self/fd/3 && test ! -e /proc/self/fd/4 || exit 1
+            value="$ADX_RUNTIME_CONTROL_TOKEN"
+            unset ADX_RUNTIME_CONTROL_TOKEN
+            printf "%s" "$value" | sha256sum | cut -d" " -f1 > /tmp/control-digest
+            exec /bin/sleep 300
+        ')"
+    wait_for_exec_output "${SANDBOX_ID}" "${digest}" /bin/cat /tmp/control-digest
+    local bundle="${SANDBOXD_ROOT}/containers/${SANDBOX_ID}"
+    local launcher="${bundle}/sandboxd-token-init"
+    [ -f "${launcher}" ] && [ ! -L "${launcher}" ] || fail "missing embedded launcher"
+    assert_eq "$(stat -c %a "${launcher}")" "555" "launcher permissions"
+    for file in "${launcher}" "${bundle}/config.json" \
+        "${SANDBOXD_ROOT}/runsc/${SANDBOX_ID}_sandbox:${SANDBOX_ID}.state" "${LOG_FILE}"; do
+        if grep -aFq -- "${token}" "${file}"; then
+            fail "control token found in ${file}"
+        else
+            [ "$?" -eq 1 ] || fail "could not inspect ${file}"
+        fi
+    done
+    sbox_cmd delete "${SANDBOX_ID}"
+    [ ! -e "${launcher}" ] || fail "launcher survived sandbox deletion"
+    SANDBOX_ID=""
+}
+
 run_runsc_checks() {
     log "starting sandbox"
     local memory_mb
     memory_mb="$(runsc_fixture_memory_mb)"
+    run_control_token_check "${memory_mb}"
     SANDBOX_ID="$(sbox_cmd start \
         --quiet \
         --runtime runsc \
