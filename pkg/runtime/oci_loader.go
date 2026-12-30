@@ -20,10 +20,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	runtime "github.com/inclusionAI/sandboxd/api/runtime/v1"
 	"github.com/inclusionAI/sandboxd/config"
+	"github.com/inclusionAI/sandboxd/internal/controltoken"
 	"github.com/inclusionAI/sandboxd/internal/util"
 	"github.com/inclusionAI/sandboxd/pkg/errord"
 	"github.com/sirupsen/logrus"
@@ -48,8 +50,9 @@ type OciLoader interface {
 }
 
 type OciLoadOptions struct {
-	SandboxID string
-	Config    StartConfig
+	ControlLauncher string
+	SandboxID       string
+	Config          StartConfig
 
 	CgroupPath        string
 	NetworkNameSpace  string
@@ -231,6 +234,23 @@ func (r *BundleLoader) GenerateOci(options OciLoadOptions) (string, *Spec, error
 		}
 	}
 
+	// Filter after all layers, including the base template and device providers.
+	ociSpec.Process.Env = slices.DeleteFunc(ociSpec.Process.Env, func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return key == controltoken.Key
+	})
+	if options.ControlLauncher != "" {
+		if len(ociSpec.Process.Args) == 0 || ociSpec.Process.Args[0] == "" {
+			return "", nil, errors.New("control token requires an entrypoint")
+		}
+		for _, mount := range ociSpec.Mounts {
+			if mount.Destination == controltoken.Launcher || strings.HasPrefix(mount.Destination, controltoken.Launcher+"/") {
+				return "", nil, errors.New("reserved control launcher mount")
+			}
+		}
+		ociSpec.Mounts = append(ociSpec.Mounts, Mount{Source: options.ControlLauncher, Destination: controltoken.Launcher, Type: "bind", Options: []string{"bind", "ro", "nosuid", "nodev"}})
+		ociSpec.Process.Args = append([]string{controltoken.Launcher, "3", "4"}, ociSpec.Process.Args...)
+	}
 	ociFile := filepath.Join(bundleDir, config.SandboxSpecFile)
 
 	// create target path r.TargetDir/SandboxID is not exist
@@ -242,7 +262,7 @@ func (r *BundleLoader) GenerateOci(options OciLoadOptions) (string, *Spec, error
 	}
 
 	buf, _ := util.UnescapedMarshal(ociSpec)
-	logrus.Debugf("write spec to %v, content: %v", ociFile, string(buf))
+	logrus.Debugf("write spec to %v", ociFile)
 	return bundleDir, ociSpec, os.WriteFile(ociFile, buf, 0644)
 }
 

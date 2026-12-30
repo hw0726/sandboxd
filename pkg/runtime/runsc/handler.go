@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/inclusionAI/sandboxd/internal/controltoken"
 	"github.com/inclusionAI/sandboxd/internal/trace"
 	"github.com/inclusionAI/sandboxd/internal/util"
 
@@ -144,7 +145,25 @@ func (r *Handler) Start(ctx context.Context, config runtimecore.StartConfig) (re
 	if err != nil {
 		return err
 	}
+	token := controltoken.FromContext(ctx)
+	var launcher string
+	if token != "" {
+		bundle, err := util.JoinWithinRoot(r.sandboxRoot, config.ID)
+		if err != nil {
+			return err
+		}
+		if err := installLauncher(bundle, launcherImage); err != nil {
+			return fmt.Errorf("install control token launcher: %w", err)
+		}
+		defer func() {
+			if retErr != nil {
+				retErr = errors.Join(retErr, removeLauncher(bundle))
+			}
+		}()
+		launcher = filepath.Join(bundle, launcherName)
+	}
 	bundlePath, ociSpec, err := r.ociLoader.GenerateOci(runtimecore.OciLoadOptions{
+		ControlLauncher:                 launcher,
 		SandboxID:                       config.ID,
 		Config:                          config,
 		CgroupPath:                      config.CgroupPath,
@@ -206,14 +225,7 @@ func (r *Handler) Start(ctx context.Context, config runtimecore.StartConfig) (re
 		},
 	}
 	start := time.Now()
-	if err := r.runsc.Create(ctx, startArgs); err != nil {
-		if cleanupNVProxyRootfs != nil {
-			return errors.Join(err, cleanupNVProxyRootfs())
-		}
-		return err
-	}
-	if err := r.runsc.Start(ctx, startArgs); err != nil {
-		r.cleanupOnFailure(ctx, traceID.String(), config.ID, "runsc start failed")
+	if err := r.createAndStart(ctx, startArgs, token); err != nil {
 		if cleanupNVProxyRootfs != nil {
 			return errors.Join(err, cleanupNVProxyRootfs())
 		}
@@ -265,6 +277,9 @@ func (r *Handler) Restore(
 	ctx context.Context,
 	config runtimecore.StartConfig,
 ) (retErr error) {
+	if controltoken.FromContext(ctx) != "" {
+		return errors.New("cannot restore with a runtime control token")
+	}
 	traceID, _ := trace.GetContextID(ctx)
 	if config.Network == nil {
 		return fmt.Errorf("network is required")
@@ -417,6 +432,9 @@ func (r *Handler) Delete(ctx context.Context, sandboxID string) error {
 	}
 	if err := cleanupHostsMetadataMount(bundlePath); err != nil {
 		return err
+	}
+	if err := removeLauncher(bundlePath); err != nil {
+		return fmt.Errorf("remove control token launcher: %w", err)
 	}
 	if err := os.Remove(filepath.Join(bundlePath, restoreExitFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err

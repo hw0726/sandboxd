@@ -73,9 +73,16 @@ all: release ## build binaries
 release: release-binary release-cli runc-shim sandbox-logger firecracker-agent
 	@echo "Built $(RELEASE)."
 
+# Give each build a private go:embed input, including concurrent cross-builds.
 release-binary:
 	@echo "Building output/sandboxd"
-	@CGO_ENABLED=1 GOOS=$(RELEASE_GOOS) GOARCH=$(RELEASE_GOARCH) $(GO) build -o output/sandboxd -tags "seccomp apparmor" ./cmd/sandboxd
+	@set -eu; \
+	stage=$$(mktemp -d /tmp/sandboxd-build.XXXXXXXX); \
+	trap 'rm -rf "$$stage"' EXIT; \
+	export GOOS=$(RELEASE_GOOS) GOARCH=$(RELEASE_GOARCH); \
+	CGO_ENABLED=0 $(GO) build -trimpath -o "$$stage/launcher" ./cmd/sandboxd-token-init; \
+	printf '{"Replace":{"pkg/runtime/runsc/launcher.bin":"%s/launcher"}}\n' "$$stage" > "$$stage/overlay.json"; \
+	CGO_ENABLED=1 $(GO) build -overlay="$$stage/overlay.json" -o output/sandboxd -tags "seccomp apparmor embedded_launcher" ./cmd/sandboxd
 
 release-cli:
 	@echo "Building output/sbox"

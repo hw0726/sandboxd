@@ -1636,3 +1636,35 @@ func TestFailedXPUStartCleanupPreservesReplacement(t *testing.T) {
 		})
 	}
 }
+
+func TestMergeStartEnvsReservesControlToken(t *testing.T) {
+	const key = "ADX_RUNTIME_CONTROL_TOKEN"
+	env := mergeStartEnvs([]string{key + "=image"}, map[string]string{key: "request", "NORMAL": "value"}, false, nil)
+	if len(env) != 1 || env[0].Key != "NORMAL" {
+		t.Fatal("reserved control token escaped into environment")
+	}
+}
+
+func TestStartRejectsUnsupportedControlToken(t *testing.T) {
+	service := newTestService(t, nil)
+	for _, tc := range []struct {
+		runtimeName string
+		checkpoint  *runtime.CheckpointInfo
+		token       string
+		code        codes.Code
+	}{
+		{config.RuntimeNameKata, nil, "test-value", codes.FailedPrecondition},
+		{config.RuntimeNameRunc, nil, "test-value", codes.FailedPrecondition},
+		{config.RuntimeNameFirecracker, nil, "test-value", codes.FailedPrecondition},
+		{"", &runtime.CheckpointInfo{}, "test-value", codes.FailedPrecondition},
+		{"", nil, "", codes.InvalidArgument},
+	} {
+		req := &runtime.StartRequest{Runtime: tc.runtimeName, CheckpointInfo: tc.checkpoint, Envs: map[string]string{"ADX_RUNTIME_CONTROL_TOKEN": tc.token}}
+		_, err := service.Start(context.Background(), req)
+		require.Equal(t, tc.code, status.Code(err))
+		require.NotContains(t, err.Error(), "test-value")
+		if _, ok := req.Envs["ADX_RUNTIME_CONTROL_TOKEN"]; !ok {
+			t.Fatal("mutated caller request")
+		}
+	}
+}

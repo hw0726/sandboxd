@@ -76,11 +76,12 @@ type Options struct {
 }
 
 type StartArgs struct {
-	ID          string
-	BundleDir   string
-	UserStdout  string
-	UserStderr  string
-	RootOverlay string
+	controlFiles []*os.File
+	ID           string
+	BundleDir    string
+	UserStdout   string
+	UserStderr   string
+	RootOverlay  string
 	// SeededRootfs makes the bundle-relative managed seed annotation resolvable.
 	SeededRootfs       bool
 	ObserveRestoreExit bool
@@ -180,6 +181,12 @@ func (c *Client) Create(ctx context.Context, args StartArgs) error {
 		)
 	}
 	cmdArgs = append(cmdArgs, "create")
+	if len(args.controlFiles) > 0 {
+		if args.ObserveRestoreExit || len(args.controlFiles) != 2 {
+			return errors.New("invalid control descriptors for runsc create")
+		}
+		cmdArgs = append(cmdArgs, "--pass-fd=3:3", "--pass-fd=4:4")
+	}
 	cmdArgs = append(cmdArgs,
 		"--bundle", args.BundleDir,
 		args.ID,
@@ -197,6 +204,7 @@ func (c *Client) Create(ctx context.Context, args StartArgs) error {
 		cmd.Dir = args.BundleDir
 	}
 	cmd.Env = os.Environ()
+	cmd.ExtraFiles = args.controlFiles
 	cmd.Stdin = stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr

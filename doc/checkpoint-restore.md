@@ -1,5 +1,17 @@
 # Checkpoint and restore
 
+## Runtime control credentials
+
+A request containing `ADX_RUNTIME_CONTROL_TOKEN` requires a cold runsc start. Sandboxd removes the reserved key before filesystem preparation and metadata persistence, filters it from image, base OCI and provider environments, and delivers the request value through an anonymous pipe. Empty, NUL-containing and over-4092-byte values fail validation. Other runtimes and checkpoint restore requests carrying this key fail before resource allocation.
+
+Build with `make release-binary` (also used by `make release` and the E2E images). The build embeds a static launcher for the target architecture in `sandboxd`. Deploy only the daemon. A plain `go build ./cmd/sandboxd` omits the generated resource and rejects token starts. For each protected cold start, sandboxd verifies and atomically installs the launcher as `sandboxd-token-init` in the sandbox bundle with mode `0555`. It contains only executable code and follows the bundle lifetime through daemon restarts and sandbox deletion. Sandboxd mounts this executable read-only at `/.sandboxd-token-init`, preserves the original argv, working directory and user, and uses runsc create's `--pass-fd=3:3` and `--pass-fd=4:4`. Descriptor 3 carries one length-prefixed credential frame and closes before the original entrypoint executes. Descriptor 4 reports successful frame validation and closes on exec. Creation, delivery and acknowledgement share a 30-second timeout. Failed attempts close their local descriptors and attempt forced runtime deletion with an independent bounded context. A retry creates fresh pipes. Missing launcher or unsupported runsc flags fail the attempt.
+
+The entrypoint receives the token in its environment and can propagate it to its children. Execd must remove the variable before spawning business processes. Its existing environment-based reconnection behavior survives a sandboxd restart because the running process keeps its environment. Cold replacement requires a fresh token from the caller.
+
+Checkpointing these processes is rejected, including after sandboxd restarts, by inspecting the persisted launcher argv. Legacy OCI specs containing the reserved environment key also fail checkpointing. A process environment can appear in checkpoint memory, and restoring saved tasks can bypass the OCI entrypoint. Secure checkpoint/restore therefore requires a separately qualified credential refresh and snapshot sanitization mechanism. Historical configurations, logs and snapshots require operator-managed retention and credential invalidation. The cold-start implementation does not provide migration of historical copies.
+
+The real pinned runsc bundle and ADX authentication/restart scenarios must be qualified in the deployment environment. Unit tests exercise real inherited Linux pipes through substitute runtime commands and the launcher process.
+
 ## Experimental runtime image collections
 
 The optional `[plugin.image].management_socket` exposes immutable OCI image preparation to a trusted node runtime adapter over a private Unix socket (0700 parent, 0600 socket). It is never mounted into a sandbox. The adapter exports ROFS through an operator-owned read-only collection and registers its checked metadata with inner containerd; Docker lower content remains outside the writable checkpoint. Arbitrary sandbox host-path access is not authorized by this API.

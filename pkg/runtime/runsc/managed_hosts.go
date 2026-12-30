@@ -20,6 +20,7 @@ import (
 	"syscall"
 
 	"github.com/inclusionAI/sandboxd/config"
+	"github.com/inclusionAI/sandboxd/internal/controltoken"
 	"github.com/inclusionAI/sandboxd/internal/util"
 	runtimecore "github.com/inclusionAI/sandboxd/pkg/runtime"
 )
@@ -309,6 +310,16 @@ func managedHostsCheckpointMaterial(bundle string) (*runtimecore.ManagedHostsSta
 	var spec runtimecore.Spec
 	if err := json.Unmarshal(data, &spec); err != nil {
 		return nil, nil, err
+	}
+	if spec.Process != nil {
+		if len(spec.Process.Args) > 0 && spec.Process.Args[0] == controltoken.Launcher {
+			return nil, nil, errors.New("cannot checkpoint a process with a runtime control token")
+		}
+		for _, entry := range spec.Process.Env {
+			if strings.HasPrefix(entry, controltoken.Key+"=") {
+				return nil, nil, errors.New("cannot checkpoint a legacy runtime control token")
+			}
+		}
 	}
 	for key, value := range spec.Annotations {
 		if runtimecore.ManagedRootfsAnnotation(key) {
