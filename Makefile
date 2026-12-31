@@ -26,7 +26,7 @@ ROOTDIR=$(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 
 # Release binary hardening. Keep caller-provided CGO flags so separately built
 # dependencies can still provide include and library paths.
-RELEASE_CGO_CFLAGS ?= -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2
+RELEASE_CGO_CFLAGS ?= -O2 -fstack-protector-strong
 RELEASE_CGO_LDFLAGS ?= -Wl,-z,relro,-z,now
 RELEASE_GO_LDFLAGS ?= -s -w -bindnow
 RELEASE_PURE_GO_LDFLAGS ?= -linkmode=internal -s -w -bindnow
@@ -80,21 +80,29 @@ all: release ## build binaries
 release: release-binary release-cli runc-shim sandbox-logger firecracker-agent
 	@echo "Built $(RELEASE)."
 
+# Read caller flags in the shell so Make does not expand literals like $ORIGIN.
+release-binary release-cli: export RELEASE_CALLER_CGO_CFLAGS := $(value CGO_CFLAGS)
+release-binary release-cli: export RELEASE_CALLER_CGO_LDFLAGS := $(value CGO_LDFLAGS)
+
+define release-cgo-build
+flags="$${RELEASE_CALLER_CGO_CFLAGS:+$$RELEASE_CALLER_CGO_CFLAGS }$(RELEASE_CGO_CFLAGS)"; \
+case " $$flags " in \
+	*" -D_FORTIFY_SOURCE "*|*" -D_FORTIFY_SOURCE="*|*" -D _FORTIFY_SOURCE "*|*" -D _FORTIFY_SOURCE="*) ;; \
+	*) flags="$$flags -D_FORTIFY_SOURCE=2" ;; \
+esac; \
+CGO_ENABLED=1 GOOS=$(RELEASE_GOOS) GOARCH=$(RELEASE_GOARCH) CC="$(CC)" \
+	CGO_CFLAGS="$$flags" \
+	CGO_LDFLAGS="$${RELEASE_CALLER_CGO_LDFLAGS:+$$RELEASE_CALLER_CGO_LDFLAGS }$(RELEASE_CGO_LDFLAGS)" \
+	$(GO) build -buildmode=pie -ldflags='$(RELEASE_GO_LDFLAGS)'
+endef
+
 release-binary:
 	@echo "Building output/sandboxd"
-	@CGO_ENABLED=1 GOOS=$(RELEASE_GOOS) GOARCH=$(RELEASE_GOARCH) \
-		CC="$(CC)" \
-		CGO_CFLAGS="$(strip $(CGO_CFLAGS) $(RELEASE_CGO_CFLAGS))" \
-		CGO_LDFLAGS="$(strip $(CGO_LDFLAGS) $(RELEASE_CGO_LDFLAGS))" \
-		$(GO) build -buildmode=pie -ldflags='$(RELEASE_GO_LDFLAGS)' -o output/sandboxd -tags "seccomp apparmor" ./cmd/sandboxd
+	@$(release-cgo-build) -o output/sandboxd -tags "seccomp apparmor" ./cmd/sandboxd
 
 release-cli:
 	@echo "Building output/sbox"
-	@CGO_ENABLED=1 GOOS=$(RELEASE_GOOS) GOARCH=$(RELEASE_GOARCH) \
-		CC="$(CC)" \
-		CGO_CFLAGS="$(strip $(CGO_CFLAGS) $(RELEASE_CGO_CFLAGS))" \
-		CGO_LDFLAGS="$(strip $(CGO_LDFLAGS) $(RELEASE_CGO_LDFLAGS))" \
-		$(GO) build -buildmode=pie -ldflags='$(RELEASE_GO_LDFLAGS)' -o output/sbox ./cmd/sbox
+	@$(release-cgo-build) -o output/sbox ./cmd/sbox
 
 runc-shim:
 	@echo "Building output/runc-shim"
